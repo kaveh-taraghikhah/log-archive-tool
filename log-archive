@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+#
+# log-archive — compress a log directory into a timestamped tar.gz archive
+#
+# Usage: log-archive <log-directory>
+#
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: log-archive <log-directory>
+
+Compress all files in <log-directory> into a tar.gz archive and store it
+in a dedicated archives directory. Each run is recorded in an archive log.
+
+Environment:
+  ARCHIVE_DIR   Destination for archives (default: ./archived-logs)
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
+if [[ $# -lt 1 ]]; then
+  echo "error: log directory is required" >&2
+  usage >&2
+  exit 1
+fi
+
+if [[ $# -gt 1 ]]; then
+  echo "error: unexpected arguments: $*" >&2
+  usage >&2
+  exit 1
+fi
+
+LOG_DIR="$1"
+
+if [[ ! -d "$LOG_DIR" ]]; then
+  echo "error: not a directory: $LOG_DIR" >&2
+  exit 1
+fi
+
+if [[ ! -r "$LOG_DIR" ]]; then
+  echo "error: cannot read directory: $LOG_DIR" >&2
+  exit 1
+fi
+
+# Resolve to absolute path so the archive is self-describing
+LOG_DIR="$(cd -- "$LOG_DIR" && pwd)"
+
+ARCHIVE_DIR="${ARCHIVE_DIR:-./archived-logs}"
+mkdir -p -- "$ARCHIVE_DIR"
+ARCHIVE_DIR="$(cd -- "$ARCHIVE_DIR" && pwd)"
+
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+ARCHIVE_NAME="logs_archive_${TIMESTAMP}.tar.gz"
+ARCHIVE_PATH="${ARCHIVE_DIR}/${ARCHIVE_NAME}"
+ARCHIVE_LOG="${ARCHIVE_DIR}/archive.log"
+
+# Skip re-archiving previous archives if the source dir is the archive dir itself
+shopt -s nullglob
+mapfile -t LOG_ENTRIES < <(
+  find "$LOG_DIR" -mindepth 1 -maxdepth 1 \
+    ! -name 'logs_archive_*.tar.gz' \
+    ! -name 'archive.log' \
+    -print | sort
+)
+
+if [[ ${#LOG_ENTRIES[@]} -eq 0 ]]; then
+  echo "error: no files to archive in $LOG_DIR" >&2
+  exit 1
+fi
+
+# Archive relative names from inside the log directory for a clean tarball layout
+tar -czf "$ARCHIVE_PATH" -C "$LOG_DIR" \
+  --exclude='logs_archive_*.tar.gz' \
+  --exclude='archive.log' \
+  .
+
+ARCHIVE_SIZE="$(du -h -- "$ARCHIVE_PATH" | awk '{print $1}')"
+ARCHIVE_TIME="$(date '+%Y-%m-%d %H:%M:%S %z')"
+
+{
+  echo "[$ARCHIVE_TIME] archived $LOG_DIR -> $ARCHIVE_PATH ($ARCHIVE_SIZE)"
+} >>"$ARCHIVE_LOG"
+
+echo "Archive created: $ARCHIVE_PATH"
+echo "Size:           $ARCHIVE_SIZE"
+echo "Logged to:      $ARCHIVE_LOG"
